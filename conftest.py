@@ -6,6 +6,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 from app.main import app
 from app.core.db import init_db, get_connection, _shared_conn, close_shared_connection
+from app.core.dns_db import close_dns_connection
 from app.core.config import get_settings
 
 @pytest.fixture(scope="function", autouse=True)
@@ -21,7 +22,7 @@ def test_db():
     
     settings.db_path = str(db_path)
     # Ensure schema path is absolute or correct relative to root
-    settings.db_schema_path = str(Path(__file__).parent.parent / "backend" / "app" / "schema.sql")
+    settings.db_schema_path = str(Path(__file__).parent.parent / "IPLoom-Home-Network-Management-System" / "backend" / "app" / "schema.sql")
     
     # Close any existing connections (safety)
     close_shared_connection()
@@ -33,6 +34,7 @@ def test_db():
     
     # Teardown
     close_shared_connection()
+    close_dns_connection()
     shutil.rmtree(test_dir)
     settings.db_path = original_db_path
     settings.db_schema_path = original_schema_path
