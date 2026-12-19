@@ -148,9 +148,22 @@ def test_zero_retention_disables_pruning_per_category(client, auth_header):
     assert res.status_code == 200
 
     prune_res = client.post("/api/v1/system/prune", headers=auth_header)
-    assert prune_res.status_code == 200
-    body = prune_res.json()
-    assert body["status"] == "success"
+    assert prune_res.status_code == 202
+    assert prune_res.json()["status"] == "started"
+
+    import time
+    body = None
+    for _ in range(100):
+        st = client.get("/api/v1/system/prune/status", headers=auth_header)
+        assert st.status_code == 200
+        body = st.json()
+        if not body["running"]:
+            break
+        time.sleep(0.05)
+
+    assert body is not None and not body["running"]
+    assert body["error"] is None
+    assert body["percent"] == 100
     assert body["deleted"]["scans"] == 0
     assert body["deleted"]["scan_results"] == 0
     assert body["deleted"]["dns_logs"] == 0
@@ -161,6 +174,50 @@ def test_zero_retention_disables_pruning_per_category(client, auth_header):
     assert body["deleted"]["wifi_signal_hourly"] == 0
     assert body["deleted"]["notifications"] == 1
     assert body["total_deleted"] == 3
+
+
+def test_batched_prune_multi_day_progress_callback(test_db):
+    from datetime import timedelta
+    from app.core.date_utils import now as utc_now
+    from app.core.db import commit, get_connection
+    from app.core.dns_db import commit_dns, get_dns_connection
+
+    now = utc_now()
+    conn = get_connection()
+    try:
+        for idx, days_ago in enumerate((40, 35, 32), start=1):
+            conn.execute(
+                "INSERT INTO device_traffic_history (id, device_id, timestamp, rx_bytes, tx_bytes, down_rate, up_rate) VALUES (?, ?, ?, 100, 50, 1.0, 0.5)",
+                [f"th-batch-{idx}", "dev-batch", now - timedelta(days=days_ago)],
+            )
+        commit()
+    finally:
+        conn.close()
+
+    conn_dns = get_dns_connection()
+    try:
+        conn_dns.execute("INSERT INTO dns_domains (domain) VALUES ('batch.example')")
+        dom_id = conn_dns.execute("SELECT id FROM dns_domains WHERE domain = 'batch.example'").fetchone()[0]
+        for days_ago in (25, 20, 15):
+            conn_dns.execute(
+                "INSERT INTO dns_logs (timestamp, device_id, domain_id, status, query_type, client_ip, response_time, is_blocked) VALUES (?, 'dev-batch', ?, 'OK', 'A', '10.0.0.1', 5, FALSE)",
+                [now - timedelta(days=days_ago), dom_id],
+            )
+        commit_dns()
+    finally:
+        conn_dns.close()
+
+    progress_events = []
+    deleted = run_retention_prune(on_progress=lambda tbl, cnt: progress_events.append((tbl, cnt)))
+
+    assert deleted["device_traffic_history"] == 3
+    assert deleted["dns_logs"] == 3
+    assert deleted["dns_domains"] == 1
+    # Multi-day rows should be pruned across multiple daily batches
+    traffic_batches = [c for t, c in progress_events if t == "device_traffic_history"]
+    dns_batches = [c for t, c in progress_events if t == "dns_logs"]
+    assert len(traffic_batches) == 3
+    assert len(dns_batches) == 3
 
 
 def test_prune_endpoint_requires_auth(client):
@@ -201,9 +258,22 @@ def test_compact_reclaims_and_preserves_data_and_threads(client, auth_header, te
     run_retention_prune()
 
     res = client.post("/api/v1/system/compact", headers=auth_header)
-    assert res.status_code == 200
-    body = res.json()
-    assert body["status"] == "success"
+    assert res.status_code == 202
+    assert res.json()["status"] == "started"
+
+    import time
+    body = None
+    for _ in range(200):
+        st = client.get("/api/v1/system/compact/status", headers=auth_header)
+        assert st.status_code == 200
+        body = st.json()
+        if not body["running"]:
+            break
+        time.sleep(0.05)
+
+    assert body is not None and not body["running"]
+    assert body["error"] is None
+    assert body["percent"] == 100
     assert body["main"]["before_bytes"] > 0
     assert body["main"]["after_bytes"] > 0
     assert body["dns"]["before_bytes"] > 0
