@@ -1,6 +1,11 @@
 # IPLoom Test Suite
 
-Automated backend API, security, and stability tests for [IPLoom-Home-Network-Management-System](../IPLoom-Home-Network-Management-System).
+[![CI Test Gate](https://github.com/IPLoom/IPLoom-Home-Network-Management-System/actions/workflows/docker-publish.yml/badge.svg)](https://github.com/IPLoom/IPLoom-Home-Network-Management-System/actions/workflows/docker-publish.yml)
+[![Python 3.12+](https://img.shields.io/badge/python-3.12+-0f172a?logo=python&logoColor=white)](https://www.python.org/)
+[![pytest](https://img.shields.io/badge/tested%20with-pytest-0f172a?logo=pytest&logoColor=white)](https://docs.pytest.org/)
+[![Documentation Status](https://readthedocs.org/projects/iploom/badge/?version=latest)](https://iploom.readthedocs.io/en/latest/?badge=latest)
+
+Automated backend API, security, and stability tests for [IPLoom-Home-Network-Management-System](https://github.com/IPLoom/IPLoom-Home-Network-Management-System).
 
 ## Prerequisites
 
