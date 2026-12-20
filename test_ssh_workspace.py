@@ -105,3 +105,18 @@ def test_candidates_pagination_and_search(client, auth_header):
     filtered = client.get(f"{API}/candidates?page=1&limit=10&search=host-4", headers=auth_header).json()
     assert filtered["total"] == 1
     assert filtered["items"][0]["ip"] == "192.168.0.14"
+
+
+def test_candidates_deduplicate_same_ip_port(client, auth_header):
+    conn = get_connection()
+    try:
+        conn.execute("INSERT INTO devices (id, ip, name, status, open_ports) VALUES ('dup-off','192.168.0.50','old-box','offline','[{\"port\":22}]')")
+        conn.execute("INSERT INTO devices (id, ip, name, status, open_ports) VALUES ('dup-on','192.168.0.50','new-box','online','[{\"port\":22}]')")
+        commit()
+    finally:
+        conn.close()
+
+    items = client.get(f"{API}/candidates", headers=auth_header).json()
+    matching = [c for c in items if c["ip"] == "192.168.0.50"]
+    assert len(matching) == 1
+    assert matching[0]["name"] == "new-box"

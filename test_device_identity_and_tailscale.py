@@ -232,3 +232,11 @@ def test_timezone_config_validation_and_system_now(client, auth_header):
     cleared = client.put("/api/v1/config/timezone", json={"value": ""}, headers=auth_header)
     assert cleared.status_code == 200
     assert cleared.json()["value"] == ""
+
+    # DuckDB child cursors returned by get_connection() must inherit global UTC timezone
+    conn = get_connection()
+    try:
+        tz = conn.execute("SELECT current_setting('TimeZone')").fetchone()[0]
+        assert tz == "UTC"
+    finally:
+        conn.close()
