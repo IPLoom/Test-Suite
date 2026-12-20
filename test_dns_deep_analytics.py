@@ -228,3 +228,104 @@ def test_wave0_schedule_timezone_helper():
         assert str(dt.tzinfo) == "UTC"
     finally:
         conn.close()
+
+
+def test_adguard_allowlist_crud_and_paginated_blocked(client, auth_header):
+    import json
+    from unittest.mock import patch
+
+    # Seed AdGuard config + blocked DNS logs
+    conn = get_connection()
+    try:
+        conn.execute(
+            "INSERT OR REPLACE INTO integrations (name, config) VALUES ('adguard', ?)",
+            [json.dumps({"url": "http://192.168.1.2:3000", "username": "admin", "password": "pw", "enabled": True, "verified": True})],
+        )
+        commit(conn)
+    finally:
+        conn.close()
+
+    now = utc_now()
+    conn_dns = get_dns_connection()
+    try:
+        for i in range(25):
+            dom = f"tracker{i}.ads.example"
+            conn_dns.execute(
+                "INSERT INTO dns_domains (domain, category, is_blocked, first_seen, last_seen, etld1) VALUES (?, 'NotFilteredNotFound', TRUE, ?, ?, 'ads.example') RETURNING id",
+                [dom, now, now],
+            )
+            did = conn_dns.fetchone()[0]
+            conn_dns.execute(
+                "INSERT INTO dns_logs (timestamp, domain_id, status, query_type, client_ip, response_time, is_blocked) VALUES (?, ?, 'FilteredBlackList', 'A', '192.168.1.50', 2, TRUE)",
+                [now - timedelta(seconds=i), did],
+            )
+        commit_dns(conn_dns)
+    finally:
+        conn_dns.close()
+
+    # Paginated + searchable blocked queries
+    r1 = client.get("/api/v1/integrations/adguard/blocked?page=1&limit=10", headers=auth_header)
+    assert r1.status_code == 200
+    d1 = r1.json()
+    assert d1["total"] == 25 and d1["total_pages"] == 3 and len(d1["items"]) == 10
+    assert d1["items"][0]["category"] != "NotFilteredNotFound"
+
+    r_search = client.get("/api/v1/integrations/adguard/blocked?search=tracker12", headers=auth_header)
+    assert r_search.status_code == 200
+    assert r_search.json()["total"] == 1
+
+    # Exclusive Allowlist CRUD + search + pagination
+    store = {"rules": ["||bad.com^", "@@||alpha.example^", "@@||beta.example^$important"]}
+
+    def _get_rules(self):
+        return list(store["rules"])
+
+    def _set_rules(self, rules):
+        store["rules"] = list(rules)
+        return True
+
+    with patch.object(AdguardClient, "get_custom_rules", _get_rules), patch.object(AdguardClient, "set_custom_rules", _set_rules):
+        g = client.get("/api/v1/integrations/adguard/allowlist?page=1&limit=1", headers=auth_header)
+        assert g.status_code == 200
+        assert g.json()["total"] == 2 and g.json()["total_pages"] == 2
+
+        gs = client.get("/api/v1/integrations/adguard/allowlist?search=beta", headers=auth_header)
+        assert gs.json()["total"] == 1 and gs.json()["items"][0]["important"] is True
+
+        p = client.post("/api/v1/integrations/adguard/allowlist", json={"domain": "gamma.example", "important": True}, headers=auth_header)
+        assert p.status_code == 200
+        assert "@@||gamma.example^$important" in store["rules"]
+
+        u = client.put("/api/v1/integrations/adguard/allowlist", json={"old_domain": "gamma.example", "new_domain": "delta.example", "important": False}, headers=auth_header)
+        assert u.status_code == 200
+        assert "@@||delta.example^" in store["rules"]
+        assert "@@||gamma.example^$important" not in store["rules"]
+
+        d = client.delete("/api/v1/integrations/adguard/allowlist?domain=delta.example", headers=auth_header)
+        assert d.status_code == 200
+        assert "||bad.com^" in store["rules"]
+        assert not any("delta.example" in r for r in store["rules"])
+
+    # Domain check-host trace
+    with patch.object(
+        AdguardClient,
+        "check_host",
+        return_value={
+            "domain": "ads.doubleclick.net",
+            "action": "blocked",
+            "reason": "FilteredBlackList",
+            "reason_label": "Blocked by Filter List / Custom Rule",
+            "summary": "Blocked by rule '||doubleclick.net^' in AdGuard DNS filter",
+            "category": "Ads & Trackers",
+            "matched_rules": [{"rule": "||doubleclick.net^", "filter_id": 1, "filter_name": "AdGuard DNS filter"}],
+            "cname": None,
+            "ip_addrs": [],
+            "service_name": None,
+            "steps": ["Evaluated 'ads.doubleclick.net'", "Matched rule '||doubleclick.net^'"],
+        },
+    ):
+        chk = client.post("/api/v1/integrations/adguard/check-host", json={"domain": "ads.doubleclick.net"}, headers=auth_header)
+        assert chk.status_code == 200
+        body = chk.json()
+        assert body["action"] == "blocked"
+        assert len(body["steps"]) >= 2
