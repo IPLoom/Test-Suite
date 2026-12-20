@@ -101,6 +101,7 @@ def test_default_retention_prunes_expired_and_preserves_recent_and_active():
         "device_traffic_history": 1,
         "device_traffic_hourly": 0,
         "device_status_history": 1,
+        "device_upstream_history": 0,
         "wifi_signal_history": 1,
         "wifi_signal_hourly": 0,
         "notifications": 1,
