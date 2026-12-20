@@ -108,6 +108,8 @@ def test_default_retention_prunes_expired_and_preserves_recent_and_active():
         "dns_logs": 1,
         "dns_device_hourly": 0,
         "dns_domains": 0,
+        "service_monitor_history": 0,
+        "wan_speedtests": 0,
     }
 
     conn = get_connection()
