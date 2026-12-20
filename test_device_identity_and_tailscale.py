@@ -184,3 +184,51 @@ def test_legacy_db_upgrade_migrates_vpn_nodes_and_dedups_mixed_case_macs():
         assert "device_id" in vpn_cols
     finally:
         conn.close()
+
+
+def test_tailscale_cgnat_ip_does_not_overwrite_lan_ip():
+    from app.services.devices import choose_preferred_ip, pick_lan_ipv4, batch_upsert_devices
+
+    assert choose_preferred_ip("192.168.0.11", "100.88.12.34") == "192.168.0.11"
+    assert choose_preferred_ip("192.168.0.11", "169.254.1.5") == "192.168.0.11"
+    assert choose_preferred_ip("192.168.0.11", "0.0.0.0") == "192.168.0.11"
+    assert choose_preferred_ip("192.168.0.11", "192.168.0.25") == "192.168.0.25"
+    assert pick_lan_ipv4(["100.88.12.34", "192.168.0.11"]) == "192.168.0.11"
+
+    conn = get_connection()
+    try:
+        conn.execute(
+            "INSERT INTO devices (id, ip, mac, is_trusted, status) VALUES ('lan-11', '192.168.0.11', 'aa:bb:cc:00:00:11', TRUE, 'online')"
+        )
+        commit()
+    finally:
+        conn.close()
+
+    asyncio.run(batch_upsert_devices([{"ip": "100.99.10.20", "mac": "aa:bb:cc:00:00:11", "hostname": "nas", "ports": []}]))
+
+    conn = get_connection()
+    try:
+        ip = conn.execute("SELECT ip FROM devices WHERE id = 'lan-11'").fetchone()[0]
+        assert ip == "192.168.0.11"
+    finally:
+        conn.close()
+
+
+def test_timezone_config_validation_and_system_now(client, auth_header):
+    from app.core.date_utils import get_system_now
+
+    bad = client.put("/api/v1/config/timezone", json={"value": "Not/A_Zone"}, headers=auth_header)
+    assert bad.status_code == 400
+
+    ok = client.put("/api/v1/config/timezone", json={"value": "Asia/Kolkata"}, headers=auth_header)
+    assert ok.status_code == 200
+    assert ok.json()["value"] == "Asia/Kolkata"
+
+    now_ist = get_system_now()
+    assert now_ist.tzinfo is not None
+    assert now_ist.utcoffset().total_seconds() == 5.5 * 3600
+
+    # Clearing timezone override is allowed
+    cleared = client.put("/api/v1/config/timezone", json={"value": ""}, headers=auth_header)
+    assert cleared.status_code == 200
+    assert cleared.json()["value"] == ""

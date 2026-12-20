@@ -80,3 +80,28 @@ def test_ssh_snippets_crud(client, auth_header):
     assert any(s["id"] == sid and s["command"] == "df -h" for s in items)
     assert client.delete(f"{API}/snippets/{sid}", headers=auth_header).status_code == 200
     assert all(s["id"] != sid for s in client.get(f"{API}/snippets", headers=auth_header).json())
+
+
+def test_candidates_pagination_and_search(client, auth_header):
+    conn = get_connection()
+    try:
+        for i in range(1, 6):
+            conn.execute(
+                "INSERT INTO devices (id, ip, name, status, open_ports) VALUES (?, ?, ?, 'online', '[{\"port\":22,\"service\":\"ssh\"}]')",
+                [f"ssh-d{i}", f"192.168.0.{10 + i}", f"host-{i}"],
+            )
+        commit()
+    finally:
+        conn.close()
+
+    res = client.get(f"{API}/candidates?page=1&limit=2", headers=auth_header).json()
+    assert res["total"] == 5
+    assert res["total_pages"] == 3
+    assert len(res["items"]) == 2
+
+    res2 = client.get(f"{API}/candidates?page=3&limit=2", headers=auth_header).json()
+    assert len(res2["items"]) == 1
+
+    filtered = client.get(f"{API}/candidates?page=1&limit=10&search=host-4", headers=auth_header).json()
+    assert filtered["total"] == 1
+    assert filtered["items"][0]["ip"] == "192.168.0.14"
