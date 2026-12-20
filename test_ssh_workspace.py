@@ -1,0 +1,72 @@
+import io
+
+import paramiko
+
+from app.core.db import get_connection, commit
+from app.routers.ssh import _resolve_credentials
+
+API = "/api/v1/ssh"
+
+
+def _pem(passphrase=None):
+    buf = io.StringIO()
+    paramiko.RSAKey.generate(2048).write_private_key(buf, password=passphrase)
+    return buf.getvalue()
+
+
+def test_ssh_routes_require_auth(client):
+    assert client.get(f"{API}/keys").status_code in (401, 403)
+    assert client.get(f"{API}/candidates").status_code in (401, 403)
+
+
+def test_key_vault_never_leaks_secrets_and_encrypts_at_rest(client, auth_header):
+    pem = _pem("hunter2")
+    r = client.post(f"{API}/keys", json={"name": "k1", "private_key": pem, "passphrase": "hunter2"}, headers=auth_header)
+    assert r.status_code == 200, r.text
+    key_id = r.json()["id"]
+
+    listing = client.get(f"{API}/keys", headers=auth_header).json()
+    assert listing[0]["has_passphrase"] is True
+    assert "PRIVATE KEY" not in str(listing) and "hunter2" not in str(listing)
+
+    conn = get_connection()
+    try:
+        raw = conn.execute("SELECT private_key_enc, passphrase_enc FROM ssh_keys WHERE id = ?", [key_id]).fetchone()
+    finally:
+        conn.close()
+    assert "PRIVATE KEY" not in raw[0] and "hunter2" not in raw[1]
+
+    # decrypts server-side into a usable pkey
+    pk = _resolve_credentials("10.0.0.5", 22, {"username": "pi", "key_id": key_id})["pkey"]
+    assert isinstance(pk, paramiko.PKey)
+
+
+def test_invalid_key_rejected(client, auth_header):
+    r = client.post(f"{API}/keys", json={"name": "bad", "private_key": "not a key"}, headers=auth_header)
+    assert r.status_code == 400
+
+
+def test_profile_password_roundtrip_and_key_in_use_guard(client, auth_header):
+    r = client.put(f"{API}/profiles", json={"ip": "10.0.0.5", "port": 22, "username": "pi", "auth_type": "password", "password": "s3cret"}, headers=auth_header)
+    assert r.status_code == 200
+    profiles = client.get(f"{API}/profiles", headers=auth_header).json()
+    assert profiles[0]["has_password"] is True and "s3cret" not in str(profiles)
+
+    creds = _resolve_credentials("10.0.0.5", 22, {"profile_id": r.json()["id"]})
+    assert creds["username"] == "pi" and creds["password"] == "s3cret"
+
+    key_id = client.post(f"{API}/keys", json={"name": "k", "private_key": _pem()}, headers=auth_header).json()["id"]
+    client.put(f"{API}/profiles", json={"ip": "10.0.0.6", "port": 22, "username": "root", "auth_type": "key", "key_id": key_id}, headers=auth_header)
+    assert client.delete(f"{API}/keys/{key_id}", headers=auth_header).status_code == 409
+
+
+def test_candidates_include_ssh_port_devices_and_profiles(client, auth_header):
+    conn = get_connection()
+    try:
+        conn.execute("INSERT INTO devices (id, ip, name, status, open_ports) VALUES ('d1','10.0.0.5','pi','online','[{\"port\":22,\"service\":\"ssh\"}]')")
+        conn.execute("INSERT INTO devices (id, ip, name, status, open_ports) VALUES ('d2','10.0.0.9','tv','online','[{\"port\":80}]')")
+        commit()
+    finally:
+        conn.close()
+    ips = [c["ip"] for c in client.get(f"{API}/candidates", headers=auth_header).json()]
+    assert ips == ["10.0.0.5"]
