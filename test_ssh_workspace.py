@@ -70,3 +70,13 @@ def test_candidates_include_ssh_port_devices_and_profiles(client, auth_header):
         conn.close()
     ips = [c["ip"] for c in client.get(f"{API}/candidates", headers=auth_header).json()]
     assert ips == ["10.0.0.5"]
+
+
+def test_ssh_snippets_crud(client, auth_header):
+    r = client.post(f"{API}/snippets", json={"name": "Disk", "command": "df -h"}, headers=auth_header)
+    assert r.status_code == 200
+    sid = r.json()["id"]
+    items = client.get(f"{API}/snippets", headers=auth_header).json()
+    assert any(s["id"] == sid and s["command"] == "df -h" for s in items)
+    assert client.delete(f"{API}/snippets/{sid}", headers=auth_header).status_code == 200
+    assert all(s["id"] != sid for s in client.get(f"{API}/snippets", headers=auth_header).json())
