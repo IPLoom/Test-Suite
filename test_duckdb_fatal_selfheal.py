@@ -50,3 +50,25 @@ def test_normal_execute_unaffected(monkeypatch, restarts):
     cur = core_db._ManagedCursor(ok, lambda: None)
     assert cur.execute("SELECT 1") is ok
     assert restarts == []
+
+
+def test_write_lock_serializes_write_queries(monkeypatch, restarts):
+    import threading
+
+    monkeypatch.setattr(get_settings(), "app_env", "production", raising=False)
+    events = []
+
+    class _TrackingLock:
+        def __enter__(self):
+            events.append("enter")
+            return self
+
+        def __exit__(self, *args):
+            events.append("exit")
+            return False
+
+    cur = core_db._ManagedCursor(_OkCursor(), lambda: None, write_lock=_TrackingLock())
+    cur.execute("SELECT * FROM devices")
+    assert events == []
+    cur.execute("  update devices SET status = 'online'")
+    assert events == ["enter", "exit"]
