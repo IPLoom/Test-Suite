@@ -4,12 +4,30 @@
 [![pytest](https://img.shields.io/badge/tested%20with-pytest-0f172a?logo=pytest&logoColor=white)](https://docs.pytest.org/)
 [![Documentation Status](https://readthedocs.org/projects/iploom/badge/?version=latest)](https://iploom.readthedocs.io/en/latest/?badge=latest)
 
-Automated backend API, security, and stability tests for [IPLoom-Home-Network-Management-System](https://github.com/IPLoom/IPLoom-Home-Network-Management-System).
+Automated backend API, security, stability, mobile read-only contract, and k6 performance tests for [IPLoom-Home-Network-Management-System](https://github.com/IPLoom/IPLoom-Home-Network-Management-System) and the IPLoom Mobile App.
+
+## Structure
+
+```text
+Test-Suite/
+├── conftest.py                    # Shared isolated DuckDB + FastAPI TestClient fixtures
+├── pytest.ini                     # testpaths, asyncio scope & warning filters
+├── requirements.txt
+├── backend/
+│   ├── core/                      # Auth, config, alerts, status page, tools, scans, offline queue, MCP
+│   ├── devices/                   # Device CRUD, lifecycle, identity, Tailscale, topology, port forwards
+│   ├── analytics/                 # Traffic, heatmaps, DNS app usage & deep analytics
+│   ├── ssh/                       # SSH workspace & SFTP
+│   └── security_stability/        # P0/P1/P2 hardening, retention, DuckDB self-heal, waves 2–5
+├── mobile/
+│   └── test_mobile_readonly.py    # Read-only Mobile-App GET API contract & prod data-availability checks
+└── k6/                            # Performance & load tests (smoke, load, stress, exhaustive)
+```
 
 ## Prerequisites
 
 - Python 3.12+
-- Backend dependencies installed from `IPLoom-Home-Network-Management-System/backend/requirements.txt`
+- Backend dependencies installed from `IPLoom-Home-Network-Management-System/backend/requirements.txt` (needed for local isolated DuckDB runs)
 - Test dependencies from `requirements.txt`
 
 ```bash
@@ -20,16 +38,34 @@ pip install -r requirements.txt
 ## Running Tests
 
 ```bash
+# Run everything (backend + mobile contract tests against isolated DuckDB)
 pytest -q
+
+# Run by domain
+pytest backend/core -q
+pytest backend/devices -q
+pytest backend/analytics -q
+pytest backend/ssh -q
+pytest backend/security_stability -q
+pytest mobile -q
+
+# Run a specific file
+pytest backend/security_stability/test_p0_security.py -q
 ```
 
-Run a specific file:
+### Mobile App Read-Only Contract Tests
+
+`mobile/test_mobile_readonly.py` verifies all `GET` endpoints consumed by `Mobile-App` without performing any data mutations (the sole `POST` is `/api/v1/auth/login` when `AUTH_TOKEN` is not set):
 
 ```bash
-pytest test_p0_security.py -q
+# Local isolated DuckDB (default)
+pytest mobile/test_mobile_readonly.py -q
+
+# Live server read-only check (uses env vars or Test-Suite/.env; add --noconftest if backend deps aren't installed)
+BASE_URL=http://<host>:8000 USERNAME=<user> PASSWORD=<pass> pytest mobile/test_mobile_readonly.py --noconftest -v
 ```
 
-Each test runs against an isolated temporary DuckDB database configured in `conftest.py`.
+Each local backend test runs against an isolated temporary DuckDB database configured in `conftest.py`.
 
 ## API Performance Tests (k6)
 

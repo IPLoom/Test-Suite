@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-REPO_ROOT = Path(__file__).resolve().parent.parent / "IPLoom-Home-Network-Management-System"
+REPO_ROOT = Path(__file__).resolve().parents[3] / "IPLoom-Home-Network-Management-System"
 
 
 def test_secret_key_not_hardcoded_default():

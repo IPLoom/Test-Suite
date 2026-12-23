@@ -9,7 +9,7 @@ import pytest
 from app.core.db import commit, get_connection, init_db
 from app.core.date_utils import now as utc_now
 
-REPO_ROOT = Path(__file__).resolve().parent.parent / "IPLoom-Home-Network-Management-System"
+REPO_ROOT = Path(__file__).resolve().parents[3] / "IPLoom-Home-Network-Management-System"
 
 
 def test_init_db_does_not_corrupt_plain_hostnames():
