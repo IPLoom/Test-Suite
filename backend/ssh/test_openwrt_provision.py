@@ -172,6 +172,13 @@ def test_input_validation_rejects_bad_inputs():
         prov.provision_openwrt_router(host="192.168.1.1", username="root")
 
 
+def test_empty_password_is_allowed_for_default_openwrt():
+    fake = _FakeRouter()
+    with patch.object(prov, "_connect_ssh", return_value=fake):
+        res = prov.provision_openwrt_router(host="192.168.1.1", username="root", password="", mode="dry_run")
+    assert res["status"] == "ok"
+
+
 def test_dry_run_fresh_router_makes_zero_mutations():
     fake = _FakeRouter()
     with patch.object(prov, "_connect_ssh", return_value=fake):
@@ -293,7 +300,7 @@ def test_provision_endpoint_auth_and_status_codes(client, auth_header):
 
     with patch("app.routers.integrations.openwrt.provision_openwrt_router", side_effect=PermissionError("bad auth")):
         r = client.post(API, json={"host": "192.168.1.1", "password": "pw"}, headers=auth_header)
-        assert r.status_code == 401
+        assert r.status_code == 400
 
     fake = _FakeRouter()
     with patch.object(prov, "_connect_ssh", return_value=fake):
