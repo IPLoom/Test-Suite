@@ -207,3 +207,57 @@ def test_record_drained_flows_upserts_without_state_file():
     assert dns_conn.inserted[0][1] == "dev-1"
     assert dns_conn.inserted[0][3] == 185000
     assert dns_conn.inserted[0][4] == 1500
+
+
+def test_asn_fallback_normalizes_and_caches_without_overwriting():
+    cu._asn_miss_cache.clear()
+    fake_resp = type("_Resp", (), {
+        "ok": True,
+        "json": lambda self: [
+            {"query": "57.144.33.32", "status": "success", "org": "Facebook, Inc.", "isp": "Facebook", "as": "AS32934 Facebook, Inc."},
+            {"query": "108.159.46.38", "status": "success", "org": "Amazon CloudFront", "isp": "Amazon", "as": "AS16509 Amazon.com, Inc."},
+            {"query": "203.0.113.9", "status": "fail"},
+        ],
+    })()
+    with patch.object(cu.requests, "post", return_value=fake_resp):
+        tags = cu._lookup_asn_providers(["57.144.33.32", "108.159.46.38", "203.0.113.9"])
+
+    assert tags == {
+        "57.144.33.32": "cdn:Meta",
+        "108.159.46.38": "cdn:AWS",
+    }
+    assert "203.0.113.9" in cu._asn_miss_cache
+
+    # Display mapping turns cdn:<Provider> into clean name + CDN / Network category
+    class _FakeDnsConn:
+        def execute(self, sql, params):
+            class _R:
+                def fetchall(self):
+                    return [("dev-1", "cdn:Meta", 5000, 1000)]
+            return _R()
+
+        def close(self):
+            pass
+
+    class _FakeMainConn:
+        def execute(self, sql, params):
+            class _R:
+                def fetchall(self):
+                    return [("dev-1", "Phone")]
+
+                def fetchone(self):
+                    return (6000,)
+            return _R()
+
+        def close(self):
+            pass
+
+    with patch.object(cu, "get_dns_connection", return_value=_FakeDnsConn()), \
+         patch.object(cu, "get_connection", return_value=_FakeMainConn()):
+        res = cu.get_app_byte_usage(
+            datetime(2026, 12, 25, 0, 0, tzinfo=timezone.utc),
+            datetime(2026, 12, 25, 6, 0, tzinfo=timezone.utc),
+        )
+    assert res["apps"][0]["app"] == "Meta"
+    assert res["apps"][0]["category"] == "CDN / Network"
+    assert res["apps"][0]["total_bytes"] == 6000
