@@ -89,3 +89,121 @@ def test_record_conntrack_flows_baseline_deltas_and_reset(tmp_path: Path):
         f3 = [{"key": "tcp|192.168.0.50|142.250.193.78|5000|443", "client_ip": "192.168.0.50", "remote_ip": "142.250.193.78", "proto": "tcp", "dport": "443", "tx_bytes": 200, "rx_bytes": 900}]
         r3 = cu.record_conntrack_flows(f3, now_utc=now)
         assert r3["mapped_bytes"] == 1100
+
+
+def test_parse_conntrack_keeps_largest_flows_when_capped():
+    lines = [
+        f"tcp 6 100 ESTABLISHED src=192.168.0.50 dst=1.1.1.1 sport={1000+i} dport=443 packets=1 bytes=10 src=1.1.1.1 dst=192.168.0.50 sport=443 dport={1000+i} packets=1 bytes={i} [ASSURED]"
+        for i in range(1, 6)
+    ]
+    with patch.object(cu, "MAX_TRACKED_FLOWS", 2):
+        flows = cu.parse_conntrack_output("\n".join(lines))
+    assert len(flows) == 2
+    assert [f["rx_bytes"] for f in flows] == [5, 4]
+
+
+def test_get_app_byte_usage_uses_naive_utc_and_collapses_etld1():
+    captured_params = []
+
+    class _FakeDnsConn:
+        def execute(self, sql, params):
+            captured_params.extend(params)
+
+            class _R:
+                def fetchall(self):
+                    return [
+                        ("dev-1", "a.cdn.example.com", 1000, 100),
+                        ("dev-1", "b.cdn.example.com", 2000, 200),
+                    ]
+
+            return _R()
+
+        def close(self):
+            pass
+
+    class _FakeMainConn:
+        def execute(self, sql, params):
+            class _R:
+                def fetchall(self):
+                    return [("dev-1", "Phone")]
+
+            return _R()
+
+        def close(self):
+            pass
+
+    start_aware = datetime(2026, 12, 24, 18, 0, tzinfo=timezone.utc)
+    end_aware = datetime(2026, 12, 25, 18, 0, tzinfo=timezone.utc)
+
+    with patch.object(cu, "get_dns_connection", return_value=_FakeDnsConn()), \
+         patch.object(cu, "get_connection", return_value=_FakeMainConn()):
+        res = cu.get_app_byte_usage(start_dt=start_aware, end_dt=end_aware)
+
+    assert captured_params[0].tzinfo is None
+    assert captured_params[1].tzinfo is None
+    assert captured_params[0] == datetime(2026, 12, 24, 18, 0)
+    assert captured_params[1] == datetime(2026, 12, 25, 18, 0)
+    assert len(res["apps"]) == 1
+    assert res["apps"][0]["app"] == "example.com"
+    assert res["apps"][0]["total_bytes"] == 3300
+
+
+def test_parse_drained_flows_filters_and_swaps_rx_tx():
+    raw = """
+192.168.0.50 142.250.193.78 1500 185000
+192.168.0.50 192.168.0.1 500 2000
+bad line
+192.168.0.50 1.1.1.1 0 0
+192.168.0.50 1.1.1.1 400 3200
+"""
+    parsed = cu.parse_drained_flows(raw)
+    assert parsed == [
+        ("192.168.0.50", "142.250.193.78", 185000, 1500),
+        ("192.168.0.50", "1.1.1.1", 3200, 400),
+    ]
+
+
+def test_record_drained_flows_upserts_without_state_file():
+    class _FakeMainConn:
+        def execute(self, *a, **k):
+            class _R:
+                def fetchall(self):
+                    return [("dev-1", "192.168.0.50")]
+            return _R()
+
+        def close(self):
+            pass
+
+    class _FakeDnsConn:
+        def __init__(self):
+            self.inserted = []
+
+        def execute(self, *a, **k):
+            class _R:
+                def fetchall(self):
+                    return [("142.250.193.78", "rr1---sn.googlevideo.com")]
+            return _R()
+
+        def executemany(self, sql, rows):
+            self.inserted.extend(rows)
+
+        def close(self):
+            pass
+
+    dns_conn = _FakeDnsConn()
+    now = datetime(2026, 12, 25, 5, 30, tzinfo=timezone.utc)
+    with patch.object(cu, "get_connection", return_value=_FakeMainConn()), \
+         patch.object(cu, "get_dns_connection", return_value=dns_conn), \
+         patch.object(cu, "commit_dns", lambda c: None):
+        stats = cu.record_drained_flows(
+            [("192.168.0.50", "142.250.193.78", 185000, 1500)],
+            now_utc=now,
+        )
+
+    assert stats["flows"] == 1
+    assert stats["mapped_bytes"] == 186500
+    assert stats["unmapped_bytes"] == 0
+    assert dns_conn.inserted[0][0] == datetime(2026, 12, 25, 5, 0)
+    assert dns_conn.inserted[0][1] == "dev-1"
+    assert dns_conn.inserted[0][3] == 185000
+    assert dns_conn.inserted[0][4] == 1500
